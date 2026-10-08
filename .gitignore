@@ -1,6 +1,10 @@
-# local-only files
+# dependencies and build output
+node_modules/
+dist/
+
+# local-only files (renders, audio, backups)
 audio/
-reel.mp4
+reel*.mp4
 index-v1.html
 index-lofi-backup.html
 .DS_Store

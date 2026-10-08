@@ -1,0 +1,54 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #f1f1f1;
+  overflow: hidden;
+}
+canvas {
+  display: block;
+  touch-action: none;
+}
+.lil-gui.autoPlace {
+  top: auto !important;
+  bottom: 12px;
+  right: 12px;
+  max-height: calc(100vh - 24px);
+}
+.hint {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  text-align: center;
+  font:
+    500 11px/1 ui-monospace,
+    Menlo,
+    monospace;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #111;
+  opacity: 0.5;
+  pointer-events: none;
+}
+#sound {
+  position: fixed;
+  left: 24px;
+  bottom: 20px;
+  padding: 10px 14px;
+  cursor: pointer;
+  font:
+    500 11px/1 ui-monospace,
+    Menlo,
+    monospace;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #0a0a0a;
+  background: transparent;
+  border: 1px solid #0a0a0a;
+  border-radius: 999px;
+}
+#sound:hover {
+  background: #0a0a0a;
+  color: #f1f1f1;
+}

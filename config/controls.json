@@ -1,0 +1,102 @@
+{
+  "folders": [
+    {
+      "name": "Shape",
+      "controls": [
+        { "key": "radius", "min": 0.4, "max": 1.8, "step": 0.01 },
+        { "key": "lumpiness", "min": 0, "max": 1.2, "step": 0.01 },
+        { "key": "lumpSize", "label": "lump size", "min": 0.2, "max": 3, "step": 0.01 },
+        { "key": "ripples", "min": 0, "max": 0.6, "step": 0.01 },
+        { "key": "morphSpeed", "label": "morph speed", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "spin", "min": -1, "max": 1, "step": 0.01 }
+      ]
+    },
+    {
+      "name": "Particles",
+      "controls": [
+        { "key": "count", "min": 500, "max": 12000, "step": 100, "onFinishChange": "rebuild" },
+        { "key": "particleSize", "label": "size", "min": 0.04, "max": 0.4, "step": 0.005 },
+        {
+          "key": "sizeVariation",
+          "label": "size variation",
+          "min": 0,
+          "max": 0.9,
+          "step": 0.01,
+          "onChange": "applySizes"
+        },
+        { "key": "gooey", "label": "merge threshold", "min": 0.05, "max": 1.5, "step": 0.01 }
+      ]
+    },
+    {
+      "name": "Cursor",
+      "controls": [
+        { "key": "repel", "label": "push strength", "min": 0, "max": 150, "step": 1 },
+        { "key": "reach", "label": "push radius", "min": 0.2, "max": 3.5, "step": 0.01 },
+        { "key": "spring", "label": "return spring", "min": 0.5, "max": 40, "step": 0.1 },
+        { "key": "damping", "label": "damping (low = bouncy)", "min": 0.2, "max": 12, "step": 0.1 }
+      ]
+    },
+    {
+      "name": "Glass",
+      "controls": [
+        { "key": "refraction", "min": 0, "max": 0.3, "step": 0.001 },
+        { "key": "dispersion", "label": "dispersion (color split)", "min": 0, "max": 2, "step": 0.01 },
+        { "key": "bevel", "label": "edge bevel", "min": 0, "max": 8, "step": 0.01 },
+        { "key": "edgeSoftness", "label": "edge softness", "min": 0, "max": 4, "step": 0.01 },
+        { "key": "dome", "label": "dome volume", "min": 0, "max": 12, "step": 0.01 },
+        { "key": "volumeSize", "label": "dome size", "min": 2, "max": 8, "step": 0.01 },
+        { "key": "tint", "type": "color" },
+        { "key": "tintStrength", "label": "tint strength", "min": 0, "max": 1, "step": 0.01 },
+        { "key": "specular", "min": 0, "max": 3, "step": 0.01 }
+      ]
+    },
+    {
+      "name": "Reflections",
+      "controls": [
+        { "key": "metal", "label": "chrome amount", "min": 0, "max": 1, "step": 0.01 },
+        { "key": "reflection", "label": "reflection strength", "min": 0, "max": 3, "step": 0.01 },
+        { "key": "fresnel", "label": "fresnel power", "min": 0.2, "max": 8, "step": 0.01 },
+        { "key": "stripes", "label": "stripe count", "min": 0.3, "max": 12, "step": 0.01 },
+        { "key": "stripeSkew", "label": "stripe tilt", "min": -3, "max": 3, "step": 0.01 },
+        { "key": "stripeSoft", "label": "stripe softness", "min": 0.01, "max": 1, "step": 0.01 },
+        { "key": "stripeSpeed", "label": "stripe drift", "min": -0.5, "max": 0.5, "step": 0.005 },
+        { "key": "envDark", "label": "dark band", "type": "color" },
+        { "key": "envLight", "label": "light band", "type": "color" }
+      ]
+    },
+    {
+      "name": "Scene",
+      "controls": [
+        { "key": "background", "type": "color", "onChange": "background" },
+        { "key": "backdrop", "label": "test backdrop", "type": "boolean" },
+        { "type": "action", "action": "uploadBackdrop", "label": "upload your own image…" },
+        { "type": "action", "action": "resetBackdrop", "label": "reset backdrop" },
+        {
+          "key": "resolution",
+          "label": "field resolution",
+          "min": 0.4,
+          "max": 1.5,
+          "step": 0.05,
+          "onFinishChange": "resize"
+        }
+      ]
+    },
+    {
+      "name": "Sound",
+      "controls": [
+        { "key": "volume", "min": 0, "max": 1, "step": 0.01 },
+        { "key": "melody", "label": "keys + melody", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "drums", "label": "drums", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "vinyl", "label": "vinyl crackle", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "style", "type": "select", "options": ["future", "lofi"], "onChange": "styleChanged" },
+        { "key": "tempo", "label": "tempo (bpm)", "min": 40, "max": 160, "step": 1 },
+        { "key": "pad", "label": "warm pad", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "whoosh", "label": "cursor whoosh", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "plips", "label": "droplet plips", "min": 0, "max": 1.5, "step": 0.01 },
+        { "key": "reverb", "min": 0, "max": 1.2, "step": 0.01 },
+        { "key": "clickBurst", "label": "click splash power", "min": 0, "max": 4, "step": 0.01 }
+      ]
+    }
+  ],
+  "styleTempos": { "future": 108, "lofi": 78 }
+}
