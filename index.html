@@ -1,0 +1,1101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liquid Particles</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g' cx='.35' cy='.3' r='.85'%3E%3Cstop offset='0' stop-color='%23fff'/%3E%3Cstop offset='.45' stop-color='%23d8d8f6'/%3E%3Cstop offset='1' stop-color='%233700ff'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%23f1f1f1'/%3E%3Cpath d='M32 8c11 0 21 9 21 22 0 14-9 26-21 26S11 44 11 30C11 17 21 8 32 8z' fill='url(%23g)'/%3E%3Cellipse cx='24' cy='21' rx='6' ry='3.2' fill='%23fff' opacity='.85' transform='rotate(-30 24 21)'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#f1f1f1">
+<style>
+  html, body { margin: 0; height: 100%; background: #f1f1f1; overflow: hidden; }
+  canvas { display: block; touch-action: none; }
+  .lil-gui.autoPlace { top: auto !important; bottom: 12px; right: 12px; max-height: calc(100vh - 24px); }
+  .hint {
+    position: fixed; left: 0; right: 0; bottom: 24px; text-align: center;
+    font: 500 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .2em;
+    text-transform: uppercase; color: #111; opacity: .5; pointer-events: none;
+  }
+  #sound {
+    position: fixed; left: 24px; bottom: 20px; padding: 10px 14px; cursor: pointer;
+    font: 500 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .2em; text-transform: uppercase;
+    color: #0a0a0a; background: transparent; border: 1px solid #0a0a0a; border-radius: 999px;
+  }
+  #sound:hover { background: #0a0a0a; color: #f1f1f1; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.19/+esm"
+} }
+</script>
+</head>
+<body>
+<button id="sound" aria-pressed="false">Sound off</button>
+<script type="module">
+import * as THREE from 'three';
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
+import GUI from 'lil-gui';
+
+/*
+  How it works
+  1. ~thousands of small particles live on a spring "home" position on a noisy sphere.
+     The cursor shoves them away; springs pull them back.
+  2. Every frame all particles are drawn as soft discs into an offscreen "field" texture (additive).
+     Where discs overlap the field adds up → neighbouring particles fuse into one liquid blob.
+  3. A fullscreen shader thresholds the field (the blob silhouette), derives normals from the
+     field's gradient, and shades it as glass/chrome: refraction of the backdrop with chromatic
+     dispersion, fresnel reflections of a striped studio, and specular highlights.
+*/
+
+// ───────────────────────── settings (all tweakable in the panel) ─────────────────────────
+const params = {
+  // shape
+  radius: 0.73,
+  lumpiness: 1.2,
+  lumpSize: 3,
+  ripples: 0.6,
+  morphSpeed: 0.07,
+  spin: -1,
+  // particles
+  count: 500,
+  particleSize: 0.185,
+  sizeVariation: 0.9,
+  gooey: 0.98,           // field threshold: low = blobs merge/stretch, high = separate droplets
+  // cursor
+  repel: 20,
+  reach: 3.5,
+  spring: 13.9,
+  damping: 6.3,
+  // glass look
+  refraction: 0.079,
+  dispersion: 0.14,
+  bevel: 3.52,
+  edgeSoftness: 1.81,
+  volume: 0,
+  volumeSize: 3.65,
+  tint: '#3700ff',
+  tintStrength: 0.15,
+  specular: 3,
+  // reflections
+  metal: 0,
+  reflection: 0.56,
+  fresnel: 0.86,
+  stripes: 2.18,
+  stripeSkew: 0.4,
+  stripeSoft: 0.45,
+  stripeSpeed: -0.38,
+  envDark: '#11ff00',
+  envLight: '#ffffff',
+  // scene
+  background: '#f1f1f1',
+  backdrop: true,
+  resolution: 1.3,
+  // sound
+  volume: 0.7,
+  pad: 0.25,
+  melody: 0.6,
+  drums: 0.5,
+  vinyl: 0.4,
+  style: 'future',
+  tempo: 108,
+  whoosh: 0.5,
+  plips: 0.6,
+  reverb: 0.45,
+  clickBurst: 1.5,
+};
+let customImage = false;
+
+// saved settings (from the "Save settings" button) override the defaults above
+const SAVE_KEY = 'liquid-blob-settings';
+try {
+  const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+  if (saved) for (const k in saved) if (k in params && typeof saved[k] === typeof params[k]) params[k] = saved[k];
+} catch (e) { /* storage unavailable: just use the defaults */ }
+document.body.style.background = params.background;
+
+// optional URL overrides for quick tests, e.g. ?metal=1&dispersion=0.3
+for (const [k, v] of new URLSearchParams(location.search)) {
+  if (k in params) params[k] = typeof params[k] === 'number' ? parseFloat(v) : typeof params[k] === 'boolean' ? v === 'true' : v;
+}
+
+// ───────────────────────── renderer / camera ─────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000, 0);
+document.body.appendChild(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0, 5);
+
+// ───────────────────────── backdrop (generated, or your own image) ─────────────────────────
+const backdropCanvas = document.createElement('canvas');
+backdropCanvas.width = 2048; backdropCanvas.height = 1152;
+let canvasTex = makeCanvasTex();
+let backdropDrawn = false;
+function makeCanvasTex() {
+  const t = new THREE.CanvasTexture(backdropCanvas);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+// The backdrop is drawn at the window's own aspect ratio, so nothing is ever cropped.
+function drawBackdrop(bg) {
+  const c = backdropCanvas, g = c.getContext('2d');
+  const W = c.width, H = c.height;
+  const u = Math.min(W / 1600, H / 800);          // layout unit: scales with the window
+  const sans = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+  const ink = '#0a0a0a';
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.fillStyle = g.strokeStyle = ink;
+  g.textBaseline = 'alphabetic';
+
+  // spaced-out small text; returns its width
+  const label = (txt, x, y, size = 11, align = 'left') => {
+    g.font = `500 ${size * u}px ${sans}`;
+    g.letterSpacing = `${size * u * 0.22}px`;
+    g.textAlign = align;
+    g.fillText(txt, x, y);
+    return g.measureText(txt).width;
+  };
+  const measure = (txt, size) => {
+    g.font = `500 ${size * u}px ${sans}`;
+    g.letterSpacing = `${size * u * 0.22}px`;
+    return g.measureText(txt).width;
+  };
+  const rule = (x1, x2, y) => {
+    if (x2 - x1 < 30 * u) return;
+    g.lineWidth = Math.max(1, u * 1.2);
+    g.beginPath(); g.moveTo(x1, y); g.lineTo(x2, y); g.stroke();
+  };
+
+  // giant FORM: ~62% of the width, but never taller than ~42% of the height
+  const fontFor = (px) => `900 ${px}px "Arial Black", ${sans}`;
+  g.letterSpacing = '0px';
+  g.font = fontFor(600);
+  let size = 600 * (W * 0.62) / g.measureText('FORM').width;
+  size = Math.min(size, (H * 0.42) / 0.72);
+  g.font = fontFor(size);
+  const tw = g.measureText('FORM').width;
+  g.textAlign = 'center';
+  g.fillText('FORM', W / 2, H / 2 + size * 0.36);
+  const formL = W / 2 - tw / 2, formR = W / 2 + tw / 2;
+
+  // top bar
+  const m = Math.max(W * 0.03, 24 * u);
+  const topY = Math.max(H * 0.065, 40 * u);
+  g.font = `500 ${15 * u}px ${sans}`; g.letterSpacing = '0px'; g.textAlign = 'left';
+  g.fillText('01', m, topY + 2 * u);
+  label('LIQUID EXPERIMENT', m + 70 * u, topY);
+  g.beginPath(); g.arc(W - m - 4 * u, topY - 4 * u, 5 * u, 0, Math.PI * 2); g.fill();
+  label('2026', W - m - 36 * u, topY, 11, 'right');
+
+  // side captions, with rules that stop short of the letters and of the text
+  const gap = 18 * u, lh = 17 * u, midY = H / 2;
+  const xL = Math.max(m, W * 0.055), xR = W - xL;
+  const left = ['REALTIME', 'WEBGL', 'THREE.JS'];
+  const right = ['INTERACTIVE', 'VISUAL STUDY', '001'];
+  const wl = Math.max(...left.map(t => measure(t, 12)));
+  const wr = Math.max(...right.map(t => measure(t, 12)));
+  left.forEach((t, i) => label(t, xL, midY + (i - 1) * lh, 12, 'left'));
+  right.forEach((t, i) => label(t, xR, midY + (i - 1) * lh, 12, 'right'));
+  rule(xL + wl + gap, formL - gap, midY - 4 * u);
+  rule(formR + gap, xR - wr - gap, midY - 4 * u);
+
+  // bottom hint
+  label('MOVE YOUR CURSOR', W / 2, H - Math.max(H * 0.045, 30 * u), 11, 'center');
+  g.letterSpacing = '0px';
+  canvasTex.needsUpdate = true;
+}
+
+// resize the canvas to the window, rebuild its texture, redraw
+function resizeBackdrop() {
+  const k = Math.min(devicePixelRatio, 2);
+  const w = Math.round(Math.min(innerWidth * k, 3200)), h = Math.round(innerHeight * k);
+  if (backdropDrawn && backdropCanvas.width === w && backdropCanvas.height === h) return;
+  backdropDrawn = true;
+  backdropCanvas.width = w; backdropCanvas.height = h;
+  const old = canvasTex;
+  canvasTex = makeCanvasTex();
+  drawBackdrop(params.background);
+  if (!customImage) { U.uBack.value = canvasTex; U.uImgAspect.value = w / h; }
+  old.dispose();
+}
+
+// ───────────────────────── pass 1: particle field ─────────────────────────
+let rt = new THREE.WebGLRenderTarget(4, 4, {
+  type: THREE.HalfFloatType,
+  format: THREE.RGBAFormat,
+  generateMipmaps: true,
+  minFilter: THREE.LinearMipmapLinearFilter,
+  magFilter: THREE.LinearFilter,
+  depthBuffer: false,
+});
+
+const fieldScene = new THREE.Scene();
+const fieldMaterial = new THREE.ShaderMaterial({
+  transparent: true,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  uniforms: { uRadius: { value: params.particleSize } },
+  vertexShader: /* glsl */`
+    uniform float uRadius;
+    attribute vec3 aPos;
+    attribute float aSize;
+    varying vec2 vQ;
+    void main(){
+      vQ = position.xy * 2.0;                       // quad is -0.5..0.5 → -1..1
+      vec4 mv = viewMatrix * vec4(aPos, 1.0);
+      mv.xy += position.xy * 2.0 * uRadius * aSize; // billboard, size in world units
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    varying vec2 vQ;
+    void main(){
+      float r2 = dot(vQ, vQ);
+      if (r2 > 1.0) discard;
+      float w = 1.0 - r2;
+      w = w * w * w;                                // smooth, compact falloff
+      gl_FragColor = vec4(w, 0.0, 0.0, 1.0);
+    }
+  `,
+});
+const fieldMesh = new THREE.Mesh(new THREE.BufferGeometry(), fieldMaterial);
+fieldMesh.frustumCulled = false;
+fieldScene.add(fieldMesh);
+
+// ───────────────────────── particle simulation (CPU) ─────────────────────────
+const noise = new ImprovedNoise();
+let N = 0, pos, vel, dirs, rnd, rnd2, kv, sizes, posAttr;
+
+function build(count) {
+  N = count;
+  pos = new Float32Array(N * 3);
+  vel = new Float32Array(N * 3);
+  dirs = new Float32Array(N * 3);
+  rnd = new Float32Array(N);
+  rnd2 = new Float32Array(N);
+  kv = new Float32Array(N);
+  sizes = new Float32Array(N);
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < N; i++) {
+    const y = 1 - ((i + 0.5) / N) * 2;
+    const r = Math.sqrt(1 - y * y);
+    const a = golden * i;
+    dirs[i * 3] = Math.cos(a) * r; dirs[i * 3 + 1] = y; dirs[i * 3 + 2] = Math.sin(a) * r;
+    rnd[i] = Math.random(); rnd2[i] = Math.random();
+    kv[i] = 0.65 + Math.random() * 0.7;           // each particle returns at its own pace
+  }
+  for (let i = 0; i < N; i++) {                   // start at home
+    const h = homeOf(i, 0);
+    pos[i * 3] = h[0]; pos[i * 3 + 1] = h[1]; pos[i * 3 + 2] = h[2];
+  }
+  applySizes();
+
+  const quad = new THREE.PlaneGeometry(1, 1);
+  const g = new THREE.InstancedBufferGeometry();
+  g.index = quad.index;
+  g.setAttribute('position', quad.getAttribute('position'));
+  posAttr = new THREE.InstancedBufferAttribute(pos, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('aPos', posAttr);
+  g.setAttribute('aSize', new THREE.InstancedBufferAttribute(sizes, 1));
+  g.instanceCount = N;
+  fieldMesh.geometry.dispose();
+  fieldMesh.geometry = g;
+}
+
+function applySizes() {
+  for (let i = 0; i < N; i++) sizes[i] = 1 + (rnd[i] - 0.5) * 2 * params.sizeVariation;
+  if (fieldMesh.geometry.getAttribute?.('aSize')) fieldMesh.geometry.getAttribute('aSize').needsUpdate = true;
+}
+
+const _home = [0, 0, 0];
+function homeOf(i, t) {
+  const dx = dirs[i * 3], dy = dirs[i * 3 + 1], dz = dirs[i * 3 + 2];
+  const f = params.lumpSize, s = params.morphSpeed;
+  const n = noise.noise(dx * f + 0.5 + t * s, dy * f + 0.3, dz * f + 0.7 - t * s * 0.7) * params.lumpiness
+          + noise.noise(dx * f * 2.4 + 0.2 - t * s * 1.6, dy * f * 2.4 + 5.2, dz * f * 2.4 + 0.9) * params.ripples;
+  const r = params.radius + n;
+  const a = t * params.spin, c = Math.cos(a), si = Math.sin(a);
+  _home[0] = (dx * c + dz * si) * r;
+  _home[1] = dy * r;
+  _home[2] = (-dx * si + dz * c) * r;
+  return _home;
+}
+
+// mouse state (world units on the z = 0 plane)
+const target = new THREE.Vector3(999, 999, 0);
+const smooth = new THREE.Vector3(999, 999, 0);
+let mouseSpeed = 0;
+let burst = 0, pushLevel = 0;   // click splash strength, and how much of the blob the cursor is disturbing
+
+function simulate(dt, t) {
+  const k = params.spring, damp = Math.exp(-params.damping * dt);
+  const reach = params.reach, reach2 = reach * reach;
+  const active = smooth.x < 900;
+  const speedFactor = 0.35 + Math.min(mouseSpeed / 3, 1.6) + burst * params.clickBurst * 2;
+  let pushSum = 0;
+  const mx = smooth.x, my = smooth.y;
+
+  for (let i = 0; i < N; i++) {
+    const h = homeOf(i, t);
+    const i3 = i * 3;
+    let px = pos[i3], py = pos[i3 + 1], pz = pos[i3 + 2];
+    let vx = vel[i3], vy = vel[i3 + 1], vz = vel[i3 + 2];
+
+    const kk = k * kv[i];
+    let ax = (h[0] - px) * kk, ay = (h[1] - py) * kk, az = (h[2] - pz) * kk;
+
+    if (active) {
+      const ddx = px - mx, ddy = py - my;
+      const d2 = ddx * ddx + ddy * ddy;
+      if (d2 < reach2) {
+        const d = Math.sqrt(d2) + 1e-4;
+        const q = 1 - d / reach;
+        pushSum += q * q;
+        const s = params.repel * q * q * speedFactor * (0.6 + 0.8 * rnd[i]);
+        ax += (ddx / d) * s;
+        ay += (ddy / d) * s;
+        az += s * 0.35 * (rnd2[i] * 2 - 1);       // some fly toward / away from camera
+      }
+    }
+
+    vx = (vx + ax * dt) * damp; vy = (vy + ay * dt) * damp; vz = (vz + az * dt) * damp;
+    pos[i3] = px + vx * dt; pos[i3 + 1] = py + vy * dt; pos[i3 + 2] = pz + vz * dt;
+    vel[i3] = vx; vel[i3 + 1] = vy; vel[i3 + 2] = vz;
+  }
+  posAttr.needsUpdate = true;
+  pushLevel = pushSum / N;
+}
+
+// ───────────────────────── pass 2: liquid glass shading ─────────────────────────
+const U = {
+  uField:      { value: rt.texture },
+  uBack:       { value: canvasTex },
+  uRes:        { value: new THREE.Vector2(1, 1) },
+  uAspect:     { value: 1 },
+  uImgAspect:  { value: backdropCanvas.width / backdropCanvas.height },
+  uBackdrop:   { value: 1 },
+  uBgColor:    { value: new THREE.Color(params.background) },
+  uThreshold:  { value: params.gooey },
+  uRefraction: { value: params.refraction },
+  uDisp:       { value: params.dispersion },
+  uBevel:      { value: params.bevel },
+  uFineLod:    { value: params.edgeSoftness },
+  uDome:       { value: params.volume },
+  uDomeLod:    { value: params.volumeSize },
+  uTint:       { value: new THREE.Color(params.tint) },
+  uTintAmt:    { value: params.tintStrength },
+  uSpec:       { value: params.specular },
+  uMetal:      { value: params.metal },
+  uReflect:    { value: params.reflection },
+  uFresnel:    { value: params.fresnel },
+  uStripes:    { value: params.stripes },
+  uSkew:       { value: params.stripeSkew },
+  uSoft:       { value: params.stripeSoft },
+  uPhase:      { value: 0 },
+  uEnvDark:    { value: new THREE.Color(params.envDark) },
+  uEnvLight:   { value: new THREE.Color(params.envLight) },
+};
+
+const finalMaterial = new THREE.ShaderMaterial({
+  uniforms: U,
+  depthTest: false,
+  depthWrite: false,
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }
+  `,
+  fragmentShader: /* glsl */`
+    varying vec2 vUv;
+    uniform sampler2D uField, uBack;
+    uniform vec2 uRes;
+    uniform float uAspect, uImgAspect, uBackdrop, uThreshold, uRefraction, uDisp, uBevel, uFineLod,
+                  uDome, uDomeLod, uTintAmt, uSpec, uMetal, uReflect, uFresnel, uStripes, uSkew, uSoft, uPhase;
+    uniform vec3 uBgColor, uTint, uEnvDark, uEnvLight;
+
+    vec2 coverUV(vec2 uv){
+      vec2 s = uAspect > uImgAspect ? vec2(1.0, uImgAspect / uAspect) : vec2(uAspect / uImgAspect, 1.0);
+      return (uv - 0.5) * s + 0.5;
+    }
+    vec3 backAt(vec2 uv){
+      return uBackdrop > 0.5 ? texture2D(uBack, coverUV(uv)).rgb : uBgColor;
+    }
+
+    // compressed field → "height"; compression keeps the blob interior from saturating the gradient
+    float H(vec2 uv, float lod){
+      float f = textureLod(uField, uv, lod).r;
+      return 1.0 - exp(-f * 0.6);
+    }
+    vec2 grad(vec2 uv, float lod){
+      vec2 st = exp2(lod) / uRes;
+      float gx = H(uv + vec2(st.x, 0.0), lod) - H(uv - vec2(st.x, 0.0), lod);
+      float gy = H(uv + vec2(0.0, st.y), lod) - H(uv - vec2(0.0, st.y), lod);
+      return vec2(gx, gy) * 0.5;
+    }
+
+    vec3 envColor(vec3 r){
+      float a = r.y * uStripes + r.x * uSkew + uPhase;
+      float s = sin(a * 6.28318);
+      float v = smoothstep(-uSoft, uSoft, s);
+      vec3 c = mix(uEnvDark, uEnvLight, v);
+      c += uEnvLight * smoothstep(0.7, 1.0, r.y) * 0.9;     // top softbox
+      return c;
+    }
+
+    void main(){
+      float f = textureLod(uField, vUv, 0.5).r;
+      float w = fwidth(f) * 0.75 + 1e-4;
+      float mask = smoothstep(uThreshold - w, uThreshold + w, f);
+
+      vec3 bg = backAt(vUv);
+      if (mask <= 0.0) { gl_FragColor = vec4(bg, 1.0);
+        #include <colorspace_fragment>
+        return; }
+
+      // surface normal: edge bevel from a fine lod + a broad dome from a coarse lod
+      vec2 g = grad(vUv, uFineLod) * uBevel + grad(vUv, uDomeLod) * uDome;
+      vec3 n = normalize(vec3(-g * 6.0, 1.0));
+
+      // refraction with chromatic dispersion
+      vec2 o = n.xy * uRefraction;
+      vec3 refr;
+      refr.r = backAt(vUv - o * (1.0 - uDisp)).r;
+      refr.g = backAt(vUv - o).g;
+      refr.b = backAt(vUv - o * (1.0 + uDisp)).b;
+      refr *= mix(vec3(1.0), uTint, uTintAmt);
+
+      // reflection of the striped studio
+      vec3 refl = envColor(reflect(vec3(0.0, 0.0, -1.0), n)) * mix(vec3(1.0), uTint, uTintAmt);
+      float F = pow(1.0 - clamp(n.z, 0.0, 1.0), uFresnel);
+      vec3 col = mix(refr, refl, clamp(uMetal + F * uReflect, 0.0, 1.0));
+
+      // specular glints
+      vec3 V = vec3(0.0, 0.0, 1.0);
+      vec3 H1 = normalize(normalize(vec3(-0.4, 0.6, 0.7)) + V);
+      vec3 H2 = normalize(normalize(vec3(0.6, -0.3, 0.6)) + V);
+      col += (pow(max(dot(n, H1), 0.0), 140.0) + 0.5 * pow(max(dot(n, H2), 0.0), 100.0)) * uSpec;
+
+      gl_FragColor = vec4(mix(bg, col, mask), 1.0);
+      #include <colorspace_fragment>
+    }
+  `,
+});
+
+const quadScene = new THREE.Scene();
+const quadCam = new THREE.Camera();
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), finalMaterial);
+quad.frustumCulled = false;
+quadScene.add(quad);
+
+// ───────────────────────── settings panel ─────────────────────────
+const gui = new GUI({ title: 'Liquid settings' });
+
+const fShape = gui.addFolder('Shape');
+fShape.add(params, 'radius', 0.4, 1.8, 0.01);
+fShape.add(params, 'lumpiness', 0, 1.2, 0.01);
+fShape.add(params, 'lumpSize', 0.2, 3, 0.01).name('lump size');
+fShape.add(params, 'ripples', 0, 0.6, 0.01);
+fShape.add(params, 'morphSpeed', 0, 1.5, 0.01).name('morph speed');
+fShape.add(params, 'spin', -1, 1, 0.01);
+
+const fPart = gui.addFolder('Particles');
+fPart.add(params, 'count', 500, 12000, 100).onFinishChange(build);
+fPart.add(params, 'particleSize', 0.04, 0.4, 0.005).name('size');
+fPart.add(params, 'sizeVariation', 0, 0.9, 0.01).name('size variation').onChange(applySizes);
+fPart.add(params, 'gooey', 0.05, 1.5, 0.01).name('merge threshold');
+
+const fCursor = gui.addFolder('Cursor');
+fCursor.add(params, 'repel', 0, 150, 1).name('push strength');
+fCursor.add(params, 'reach', 0.2, 3.5, 0.01).name('push radius');
+fCursor.add(params, 'spring', 0.5, 40, 0.1).name('return spring');
+fCursor.add(params, 'damping', 0.2, 12, 0.1).name('damping (low = bouncy)');
+
+const fGlass = gui.addFolder('Glass');
+fGlass.add(params, 'refraction', 0, 0.3, 0.001);
+fGlass.add(params, 'dispersion', 0, 2, 0.01).name('dispersion (color split)');
+fGlass.add(params, 'bevel', 0, 8, 0.01).name('edge bevel');
+fGlass.add(params, 'edgeSoftness', 0, 4, 0.01).name('edge softness');
+fGlass.add(params, 'volume', 0, 12, 0.01).name('dome volume');
+fGlass.add(params, 'volumeSize', 2, 8, 0.01).name('dome size');
+fGlass.addColor(params, 'tint');
+fGlass.add(params, 'tintStrength', 0, 1, 0.01).name('tint strength');
+fGlass.add(params, 'specular', 0, 3, 0.01);
+
+const fRefl = gui.addFolder('Reflections');
+fRefl.add(params, 'metal', 0, 1, 0.01).name('chrome amount');
+fRefl.add(params, 'reflection', 0, 3, 0.01).name('reflection strength');
+fRefl.add(params, 'fresnel', 0.2, 8, 0.01).name('fresnel power');
+fRefl.add(params, 'stripes', 0.3, 12, 0.01).name('stripe count');
+fRefl.add(params, 'stripeSkew', -3, 3, 0.01).name('stripe tilt');
+fRefl.add(params, 'stripeSoft', 0.01, 1, 0.01).name('stripe softness');
+fRefl.add(params, 'stripeSpeed', -0.5, 0.5, 0.005).name('stripe drift');
+fRefl.addColor(params, 'envDark').name('dark band');
+fRefl.addColor(params, 'envLight').name('light band');
+
+const fScene = gui.addFolder('Scene');
+fScene.addColor(params, 'background').onChange(v => { document.body.style.background = v; if (!customImage) drawBackdrop(v); });
+fScene.add(params, 'backdrop').name('test backdrop');
+fScene.add({
+  upload() {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = 'image/*';
+    input.onchange = () => {
+      const file = input.files[0]; if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.needsUpdate = true;
+        if (U.uBack.value !== canvasTex) U.uBack.value.dispose();
+        U.uBack.value = tex;
+        U.uImgAspect.value = img.width / img.height;
+        customImage = true;
+      };
+      img.src = URL.createObjectURL(file);
+    };
+    input.click();
+  }
+}, 'upload').name('upload your own image…');
+fScene.add({
+  reset() {
+    if (U.uBack.value !== canvasTex) U.uBack.value.dispose();
+    U.uBack.value = canvasTex;
+    U.uImgAspect.value = backdropCanvas.width / backdropCanvas.height;
+    customImage = false; drawBackdrop(params.background);
+  }
+}, 'reset').name('reset backdrop');
+fScene.add(params, 'resolution', 0.4, 1.5, 0.05).name('field resolution').onFinishChange(resize);
+
+const fSound = gui.addFolder('Sound');
+fSound.add(params, 'volume', 0, 1, 0.01);
+fSound.add(params, 'melody', 0, 1.5, 0.01).name('keys + melody');
+fSound.add(params, 'drums', 0, 1.5, 0.01).name('drums');
+fSound.add(params, 'vinyl', 0, 1.5, 0.01).name('vinyl crackle');
+fSound.add(params, 'style', ['future', 'lofi']).onChange((v) => {
+  params.tempo = v === 'future' ? 108 : 78;
+  tempoCtl.updateDisplay();
+  audio.reset();
+});
+const tempoCtl = fSound.add(params, 'tempo', 40, 160, 1).name('tempo (bpm)');
+fSound.add(params, 'pad', 0, 1.5, 0.01).name('warm pad');
+fSound.add(params, 'whoosh', 0, 1.5, 0.01).name('cursor whoosh');
+fSound.add(params, 'plips', 0, 1.5, 0.01).name('droplet plips');
+fSound.add(params, 'reverb', 0, 1.2, 0.01);
+fSound.add(params, 'clickBurst', 0, 4, 0.01).name('click splash power');
+
+const saveCtl = gui.add({
+  save() {
+    let ok = true;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(params)); } catch (e) { ok = false; }
+    saveCtl.name(ok ? 'Saved ✓' : 'Could not save');
+    setTimeout(() => saveCtl.name('Save settings'), 1500);
+  }
+}, 'save').name('Save settings');
+
+gui.add({
+  reset() {
+    try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+    location.reload();
+  }
+}, 'reset').name('Reset to defaults');
+
+gui.add({
+  copy() {
+    const json = JSON.stringify(params, null, 2);
+    navigator.clipboard?.writeText(json);
+    console.log(json);
+  }
+}, 'copy').name('Copy settings (JSON)');
+
+gui.close();
+
+// ───────────────────────── mouse → world (z = 0 plane) ─────────────────────────
+const ray = new THREE.Raycaster();
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const ndc = new THREE.Vector2();
+const hit = new THREE.Vector3();
+const mouse01 = { x: 0.5, y: 0.5 };
+
+function onMove(e) {
+  if (e.target.closest?.('.lil-gui')) return;
+  const x = e.touches ? e.touches[0].clientX : e.clientX;
+  const y = e.touches ? e.touches[0].clientY : e.clientY;
+  mouse01.x = x / innerWidth; mouse01.y = y / innerHeight;
+  ndc.set((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  if (ray.ray.intersectPlane(plane, hit)) target.copy(hit);
+}
+addEventListener('pointermove', onMove);
+addEventListener('pointerdown', (e) => {
+  if (e.target.closest?.('.lil-gui, #sound')) return;
+  onMove(e);
+  burst = 1;
+  audio.splash();
+});
+addEventListener('touchmove', onMove, { passive: true });
+document.addEventListener('pointerleave', () => target.set(999, 999, 0));
+
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.position.z = camera.aspect < 1 ? 5 / camera.aspect * 0.9 : 5;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  const pr = renderer.getPixelRatio();
+  const w = Math.max(2, Math.round(innerWidth * pr * params.resolution));
+  const h = Math.max(2, Math.round(innerHeight * pr * params.resolution));
+  rt.setSize(w, h);
+  U.uRes.value.set(w, h);
+  U.uAspect.value = camera.aspect;
+  resizeBackdrop();
+}
+addEventListener('resize', resize);
+
+build(params.count);
+resize();
+
+// ───────────────────────── loop ─────────────────────────
+// ───────────────────────── interactive sound (Web Audio, synthesized live, no files) ─────────────────────────
+const audio = (() => {
+  let ctx = null, on = false;
+  let bus, master, wet, padFilter, padGain, noiseFilter, noiseGain, noiseBuf;
+  let drumBus, lowBus, keysFilter, wobble, vinylGain, dull, drumLp, echoIn, echoDelay;
+  let lastPlip = 0, lastSettle = 0, wasHigh = false;
+  const ROOT = 220;                         // A
+  const SCALE = [0, 3, 5, 7, 10];           // minor pentatonic: every note sounds good together
+
+  function impulse(seconds = 2.8, decay = 3) {
+    const rate = ctx.sampleRate, len = Math.floor(rate * seconds);
+    const buf = ctx.createBuffer(2, len, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+    }
+    return buf;
+  }
+
+  function init() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = ctx.createDynamicsCompressor();
+    master = ctx.createGain(); master.gain.value = 0;
+    master.connect(comp); comp.connect(ctx.destination);
+
+    // everything goes through one bus → dry + reverb
+    bus = ctx.createGain();
+    const dry = ctx.createGain(); dry.gain.value = 0.8;
+    dull = ctx.createBiquadFilter(); dull.type = 'lowpass'; dull.frequency.value = 5200;   // cassette-style dullness
+    bus.connect(dull); dull.connect(dry); dry.connect(master);
+    const conv = ctx.createConvolver(); conv.buffer = impulse();
+    wet = ctx.createGain(); wet.gain.value = params.reverb;
+    bus.connect(conv); conv.connect(wet); wet.connect(master);
+
+    // chord pad bus (the notes themselves are scheduled per chord, see padChord)
+    padFilter = ctx.createBiquadFilter(); padFilter.type = 'lowpass'; padFilter.frequency.value = 900; padFilter.Q.value = 0.5;
+    padGain = ctx.createGain(); padGain.gain.value = 0;
+    padFilter.connect(padGain); padGain.connect(bus);
+
+    // cursor whoosh: looped noise through a band-pass
+    noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const nd = noiseBuf.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    const ns = ctx.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
+    noiseFilter = ctx.createBiquadFilter(); noiseFilter.type = 'bandpass'; noiseFilter.Q.value = 0.9; noiseFilter.frequency.value = 900;
+    noiseGain = ctx.createGain(); noiseGain.gain.value = 0;
+    ns.connect(noiseFilter); noiseFilter.connect(noiseGain); noiseGain.connect(bus); ns.start();
+
+    // futuristic extras: a feedback echo (tempo-synced in update) and a slow sweep on the pad filter
+    echoIn = ctx.createGain();
+    echoDelay = ctx.createDelay(2); echoDelay.delayTime.value = 0.3;
+    const fb = ctx.createGain(); fb.gain.value = 0.42;
+    const elp = ctx.createBiquadFilter(); elp.type = 'lowpass'; elp.frequency.value = 3200;
+    const eout = ctx.createGain(); eout.gain.value = 0.5;
+    echoIn.connect(echoDelay); echoDelay.connect(elp); elp.connect(fb); fb.connect(echoDelay); elp.connect(eout); eout.connect(bus);
+    const sweepLfo = ctx.createOscillator(); sweepLfo.frequency.value = 0.08;
+    const sweepG = ctx.createGain(); sweepG.gain.value = 300;
+    sweepLfo.connect(sweepG); sweepG.connect(padFilter.frequency); sweepLfo.start();
+
+    // lofi extras ──────────────────────────────────────────────
+    // drums + bass skip the reverb; drums are rolled off on top
+    drumBus = ctx.createGain();
+    drumLp = ctx.createBiquadFilter(); drumLp.type = 'lowpass'; drumLp.frequency.value = 6500;
+    drumBus.connect(drumLp); drumLp.connect(master);
+    lowBus = ctx.createGain(); lowBus.connect(master);
+
+    // electric-piano chain: gentle low-pass, into the reverb bus
+    keysFilter = ctx.createBiquadFilter(); keysFilter.type = 'lowpass'; keysFilter.frequency.value = 2600; keysFilter.Q.value = 0.4;
+    keysFilter.connect(bus);
+
+    // tape wobble: a slow ±pitch drift that every note listens to
+    const wob = ctx.createOscillator(); wob.frequency.value = 0.4;
+    wobble = ctx.createGain(); wobble.gain.value = 9;      // cents
+    wob.connect(wobble); wob.start();
+
+    // vinyl crackle: sparse random ticks + faint hiss, looped
+    const cb = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
+    const cd = cb.getChannelData(0);
+    for (let i = 0; i < cd.length; i++) cd[i] = (Math.random() * 2 - 1) * 0.015;
+    for (let k = 0; k < 75; k++) {
+      const at = Math.floor(Math.random() * (cd.length - 8)), amp = 0.25 + Math.random() * 0.75;
+      for (let j = 0; j < 6; j++) cd[at + j] += (Math.random() * 2 - 1) * amp * (1 - j / 6);
+    }
+    const cs = ctx.createBufferSource(); cs.buffer = cb; cs.loop = true;
+    const chp = ctx.createBiquadFilter(); chp.type = 'highpass'; chp.frequency.value = 1200;
+    vinylGain = ctx.createGain(); vinylGain.gain.value = 0;
+    cs.connect(chp); chp.connect(vinylGain); vinylGain.connect(master); cs.start();
+  }
+
+  // ── generative lofi: Dm7 – G7 – Cmaj7 – Am7, swung beat, electric piano, vinyl ──
+  const CHORDS = [
+    { root: 38, tones: [53, 57, 60, 64] },   // Dm7   (F A C E)
+    { root: 43, tones: [53, 59, 62, 67] },   // G7    (F B D G)
+    { root: 36, tones: [52, 55, 59, 64] },   // Cmaj7 (E G B E)
+    { root: 45, tones: [55, 60, 64, 67] },   // Am7   (G C E G)
+  ];
+  const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  let nextT = 0, step = 0, lastIdx = 3;
+
+  // soft electric piano: two slightly detuned sines + a short "tine" partial, with tape wobble
+  function keys(freq, t, peak, bright) {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(peak * 0.4, t + 0.4);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
+    g.connect(keysFilter);
+    [[-4, 1], [4, 0.7]].forEach(([cents, lvl]) => {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = freq; o.detune.value = cents;
+      wobble.connect(o.detune);
+      const og = ctx.createGain(); og.gain.value = lvl;
+      o.connect(og); og.connect(g); o.start(t); o.stop(t + 2.3);
+    });
+    const tine = ctx.createOscillator(); tine.type = 'sine'; tine.frequency.value = freq * 4;
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0, t); tg.gain.linearRampToValueAtTime(0.1 + 0.25 * bright, t + 0.004);
+    tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    tine.connect(tg); tg.connect(g); tine.start(t); tine.stop(t + 0.3);
+  }
+
+  function padChord(c, t, dur) {
+    const fut = params.style === 'future';
+    c.tones.forEach((m, i) => {
+      const voices = fut ? [-8, 8] : [0];              // future: two detuned saws per note = wide, shimmering pad
+      voices.forEach((cents) => {
+        const o = ctx.createOscillator(); o.type = fut ? 'sawtooth' : 'sine';
+        o.frequency.value = mtof(m); o.detune.value = cents;
+        if (!fut) wobble.connect(o.detune);
+        const peak = fut ? 0.045 : 0.25;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 1.2);
+        g.gain.setValueAtTime(peak, t + dur); g.gain.linearRampToValueAtTime(0, t + dur + 1.6);
+        o.connect(g); g.connect(padFilter); o.start(t); o.stop(t + dur + 1.7);
+      });
+    });
+  }
+
+  function noiseHit(t, type, freq, q, peak, decay, dest) {
+    const src = ctx.createBufferSource(); src.buffer = noiseBuf;
+    const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    src.connect(f); f.connect(g); g.connect(dest); src.start(t, Math.random()); src.stop(t + decay + 0.02);
+  }
+  function kick(t, v) {
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.13);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5 * v * params.drums, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+    o.connect(g); g.connect(lowBus); o.start(t); o.stop(t + 0.4);
+  }
+  function snare(t, v) {
+    noiseHit(t, 'bandpass', 1900, 0.8, 0.22 * v * params.drums, 0.16, drumBus);
+    const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = 185;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.12 * v * params.drums, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+    o.connect(g); g.connect(drumBus); o.start(t); o.stop(t + 0.12);
+  }
+  function hat(t, v) { noiseHit(t, 'highpass', 7000, 0.7, 0.07 * v * params.drums, 0.035, drumBus); }
+  function bass(m, t) {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = mtof(m);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.28 * Math.max(params.melody, 0.2), t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+    o.connect(g); g.connect(lowBus); o.start(t); o.stop(t + 1.15);
+  }
+
+  function scheduleLofi(d) {
+    const stepDur = 60 / params.tempo / 4;                    // sixteenth notes
+    const ahead = ctx.currentTime + 0.2;
+    if (nextT < ctx.currentTime) nextT = ctx.currentTime + 0.05;
+    while (nextT < ahead) {
+      const s = step % 16;
+      const c = CHORDS[Math.floor(step / 32) % CHORDS.length];  // chord changes every 2 bars
+      const t = nextT + (s % 4 === 2 ? stepDur * 0.3 : 0);      // swing the off-beat eighths
+
+      if (step % 32 === 0) padChord(c, nextT, stepDur * 32);
+
+      // boom-bap drums
+      if (s === 0 || s === 10 || (s === 7 && Math.random() < 0.3)) kick(t, s === 0 ? 1 : 0.75);
+      if (s === 4 || s === 12) snare(t, 0.85 + Math.random() * 0.15);
+      if (s % 2 === 0 && Math.random() > 0.1) hat(t, (s % 4 === 0 ? 0.6 : 1) * (0.6 + Math.random() * 0.4));
+      if (s === 0 || (s === 10 && Math.random() < 0.6)) bass(c.root, t);
+
+      // electric-piano chord stabs on 1 and the "and" of 2
+      if (s === 0 || (s === 6 && Math.random() < 0.7)) {
+        c.tones.forEach((m, i) => keys(mtof(m), t + i * 0.014, 0.05 * params.melody * (s === 0 ? 1 : 0.65), d));
+      }
+
+      // melody: sparse, stepwise through the chord tones; busier when the blob is disturbed
+      if (s % 2 === 0 && Math.random() < 0.28 + 0.35 * d) {
+        const pool = c.tones.flatMap((m) => [m + 12, m + 24]).sort((a, b) => a - b);
+        lastIdx = Math.max(0, Math.min(pool.length - 1,
+          Math.random() < 0.65 ? lastIdx + (Math.random() < 0.5 ? -1 : 1) * (1 + (Math.random() < 0.25 ? 1 : 0))
+                               : Math.floor(Math.random() * pool.length)));
+        keys(mtof(pool[lastIdx]), t + (Math.random() - 0.5) * 0.02, 0.1 * params.melody * (0.5 + Math.random() * 0.5), d);
+      }
+      step++; nextT += stepDur;
+    }
+  }
+
+
+  // ── futuristic: glassy FM bells, echoing arpeggio, detuned saw pad, tight electronic drums ──
+  const CHORDS_F = [
+    { root: 45, tones: [57, 60, 64, 67, 71] },   // Am9
+    { root: 41, tones: [53, 57, 60, 64, 71] },   // Fmaj7#11
+    { root: 48, tones: [55, 59, 62, 64, 67] },   // Cmaj9
+    { root: 43, tones: [55, 59, 62, 69] },       // G add9
+  ];
+  let arpI = 0, arpDir = 1;
+
+  // FM bell: a sine carrier whose pitch is shaken by an inharmonic modulator that fades fast → glassy "ting"
+  function glass(freq, t, peak, bright, send) {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.6);
+    const car = ctx.createOscillator(); car.type = 'sine'; car.frequency.value = freq;
+    const mod = ctx.createOscillator(); mod.type = 'sine'; mod.frequency.value = freq * 3.5;
+    const mg = ctx.createGain();
+    mg.gain.setValueAtTime(freq * (0.8 + 1.6 * bright), t);
+    mg.gain.exponentialRampToValueAtTime(freq * 0.05, t + 0.45);
+    mod.connect(mg); mg.connect(car.frequency);
+    car.connect(g); g.connect(keysFilter);
+    if (send) { const sg = ctx.createGain(); sg.gain.value = 0.6; g.connect(sg); sg.connect(echoIn); }
+    car.start(t); mod.start(t); car.stop(t + 1.7); mod.stop(t + 1.7);
+  }
+
+  function clap(t, v) {
+    for (let k = 0; k < 3; k++) noiseHit(t + k * 0.011, 'bandpass', 1500, 1.0, 0.12 * v * params.drums, 0.03, drumBus);
+    noiseHit(t + 0.03, 'bandpass', 1300, 0.9, 0.12 * v * params.drums, 0.22, bus);     // tail into the reverb
+  }
+
+  function scheduleFuture(d) {
+    const stepDur = 60 / params.tempo / 4;
+    const ahead = ctx.currentTime + 0.2;
+    if (nextT < ctx.currentTime) nextT = ctx.currentTime + 0.05;
+    while (nextT < ahead) {
+      const s = step % 16, t = nextT;
+      const c = CHORDS_F[Math.floor(step / 32) % CHORDS_F.length];
+
+      if (step % 32 === 0) padChord(c, t, stepDur * 32);
+
+      // drums: soft kick on 1 and 3, clap on 2 and 4, glitchy sixteenth hats
+      if (s === 0 || s === 8 || (s === 14 && Math.random() < 0.35)) kick(t, s === 0 ? 1 : 0.8);
+      if (s === 4 || s === 12) clap(t, 0.9);
+      if (Math.random() < 0.55) hat(t, (s % 4 === 2 ? 1 : 0.5) * (0.5 + Math.random() * 0.5));
+      if (s === 0 || s === 6 || (s === 10 && Math.random() < 0.6)) bass(c.root, t);
+
+      // arpeggio: walks up and down through the chord tones, with echo; busier when the blob is disturbed
+      const pool = c.tones.flatMap((m) => [m + 12, m + 24]).sort((a, b) => a - b);
+      if (Math.random() < 0.5 + 0.3 * d) {
+        arpI += arpDir;
+        if (arpI >= pool.length - 1) { arpI = pool.length - 1; arpDir = -1; }
+        if (arpI <= 0) { arpI = 0; arpDir = 1; }
+        if (Math.random() < 0.2) arpI = Math.floor(Math.random() * pool.length);
+        glass(mtof(pool[arpI]), t, 0.07 * params.melody * (s % 4 === 0 ? 1 : 0.6 + Math.random() * 0.3), d, true);
+      }
+      step++; nextT += stepDur;
+    }
+  }
+
+  function schedule(d) { return params.style === 'future' ? scheduleFuture(d) : scheduleLofi(d); }
+  function reset() { nextT = 0; step = 0; arpI = 0; arpDir = 1; }
+
+  // a watery "plip": a sine whose pitch chirps upward, panned by cursor x
+  function plip(x, speed, delay = 0) {
+    const t = ctx.currentTime + delay;
+    const idx = Math.min(9, Math.max(0, Math.floor(x * 10)));
+    const semis = SCALE[idx % 5] + 12 * Math.floor(idx / 5);
+    const f = ROOT * 2 * Math.pow(2, semis / 12);
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(f * 0.8, t); o.frequency.exponentialRampToValueAtTime(f * 1.25, t + 0.07);
+    const g = ctx.createGain();
+    const peak = params.plips * 0.16 * (0.4 + Math.min(speed / 6, 1));
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+    const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, x * 2 - 1));
+    o.connect(g); g.connect(p); p.connect(bus); o.start(t); o.stop(t + 0.45);
+  }
+
+  function sweep(from, to, dur, peak) {
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(bus); o.start(t); o.stop(t + dur + 0.05);
+  }
+
+  // click: a bubble "bloop" (fast upward chirp), then a scatter of small droplets and a tiny splash of air
+  function splash() {
+    if (!on) return;
+    const t = ctx.currentTime;
+
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(240, t); o.frequency.exponentialRampToValueAtTime(760, t + 0.09);
+    const g = ctx.createGain(); const peak = 0.34 * Math.max(params.plips, 0.2);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+    o.connect(g); g.connect(bus); o.start(t); o.stop(t + 0.42);
+
+    // flying droplets: 6 quiet plips at random times and notes
+    for (let i = 0; i < 6; i++) plip(Math.random(), 1.5 + Math.random() * 2, 0.04 + Math.random() * 0.28);
+
+    // a short, soft, high "tss" of air
+    const src = ctx.createBufferSource(); src.buffer = noiseBuf;
+    const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 3500;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0, t); ng.gain.linearRampToValueAtTime(0.06 * params.whoosh + 0.01, t + 0.01);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    src.connect(f); f.connect(ng); ng.connect(bus); src.start(t); src.stop(t + 0.2);
+  }
+
+  // called every frame with how the visuals are behaving
+  function update(st) {
+    if (!on) return;
+    const t = ctx.currentTime, d = st.disturb;
+    master.gain.setTargetAtTime(params.volume, t, 0.1);
+    wet.gain.setTargetAtTime(params.reverb, t, 0.1);
+    padFilter.frequency.setTargetAtTime(800 + 2400 * Math.pow(d, 0.7), t, 0.1);
+    padGain.gain.setTargetAtTime(params.pad * (0.12 + 0.10 * d), t, 0.2);
+    const fut = params.style === 'future';
+    vinylGain.gain.setTargetAtTime((fut ? 0 : params.vinyl) * 0.12, t, 0.1);
+    dull.frequency.setTargetAtTime(fut ? 14000 : 5200, t, 0.1);
+    drumLp.frequency.setTargetAtTime(fut ? 12000 : 6500, t, 0.1);
+    keysFilter.frequency.setTargetAtTime(fut ? 7000 : 2600, t, 0.1);
+    padFilter.Q.setTargetAtTime(fut ? 3 : 0.5, t, 0.1);
+    wobble.gain.setTargetAtTime(fut ? 0 : 9, t, 0.2);
+    echoDelay.delayTime.setTargetAtTime(60 / params.tempo * 0.75, t, 0.1);    // dotted-eighth echo
+    schedule(d);
+
+    const sp = st.active ? Math.min(st.speed / 5, 1) : 0;
+    noiseGain.gain.setTargetAtTime(params.whoosh * 0.22 * Math.pow(sp, 1.3), t, 0.06);
+    noiseFilter.frequency.setTargetAtTime(250 + 2600 * (1 - st.y), t, 0.05);
+
+    if (st.active && st.speed > 0.7 && t - lastPlip > Math.max(0.07, 0.34 - st.speed * 0.05)) {
+      lastPlip = t; plip(st.x, st.speed);
+    }
+    if (d > 0.5) wasHigh = true;
+    if (wasHigh && d < 0.12 && t - lastSettle > 1.5) {       // the blob has pulled itself back together
+      wasHigh = false; lastSettle = t;
+      sweep(330, 180, 0.7, 0.12 * Math.max(params.plips, 0.2));
+    }
+  }
+
+  function toggle() {
+    if (!ctx) init();
+    on = !on;
+    if (on) { reset(); ctx.resume(); } else master.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+    return on;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    if (document.hidden) ctx.suspend(); else if (on) ctx.resume();
+  });
+  return { update, splash, toggle, reset };
+})();
+
+const soundBtn = document.getElementById('sound');
+soundBtn.addEventListener('click', () => {
+  const on = audio.toggle();
+  soundBtn.textContent = on ? 'Sound on' : 'Sound off';
+  soundBtn.setAttribute('aria-pressed', on);
+});
+let disturb = 0;
+
+const clock = new THREE.Clock();
+let time = 0;
+function tick(dt) {
+  time += dt;
+
+  // smooth the cursor and measure how fast it moves (fast swipes push harder)
+  const prevX = smooth.x, prevY = smooth.y;
+  if (smooth.x > 900 || target.x > 900) smooth.copy(target); else smooth.lerp(target, 1 - Math.exp(-dt * 25));
+  const sp = (smooth.x > 900 || prevX > 900) ? 0 : Math.hypot(smooth.x - prevX, smooth.y - prevY) / Math.max(dt, 1e-4);
+  mouseSpeed += (sp - mouseSpeed) * 0.2;
+
+  simulate(dt, time);
+  burst *= Math.exp(-dt * 6);
+  const dTarget = Math.min(1, pushLevel / 0.22);                                    // how much of the blob is being disturbed
+  disturb += (dTarget - disturb) * (1 - Math.exp(-dt * (dTarget > disturb ? 12 : 1.2)));
+  audio.update({ disturb, speed: mouseSpeed, active: smooth.x < 900, x: mouse01.x, y: mouse01.y });
+
+  fieldMaterial.uniforms.uRadius.value = params.particleSize;
+  U.uBackdrop.value = params.backdrop ? 1 : 0;
+  U.uBgColor.value.set(params.background);
+  U.uThreshold.value = params.gooey;
+  U.uRefraction.value = params.refraction;
+  U.uDisp.value = params.dispersion;
+  U.uBevel.value = params.bevel;
+  U.uFineLod.value = params.edgeSoftness;
+  U.uDome.value = params.volume;
+  U.uDomeLod.value = params.volumeSize;
+  U.uTint.value.set(params.tint);
+  U.uTintAmt.value = params.tintStrength;
+  U.uSpec.value = params.specular;
+  U.uMetal.value = params.metal;
+  U.uReflect.value = params.reflection;
+  U.uFresnel.value = params.fresnel;
+  U.uStripes.value = params.stripes;
+  U.uSkew.value = params.stripeSkew;
+  U.uSoft.value = params.stripeSoft;
+  U.uPhase.value += params.stripeSpeed * dt;
+  U.uEnvDark.value.set(params.envDark);
+  U.uEnvLight.value.set(params.envLight);
+  U.uField.value = rt.texture;
+
+  renderer.setRenderTarget(rt);
+  renderer.clear();
+  renderer.render(fieldScene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(quadScene, quadCam);
+}
+
+// ?record=1 → no real-time loop; a script drives frames deterministically (used for making videos)
+const RECORD = new URLSearchParams(location.search).has('record');
+if (RECORD) {
+  gui.hide();
+  window.__tick = (dt, nx, ny) => {
+    if (nx == null) target.set(999, 999, 0);
+    else {
+      ndc.set(nx * 2 - 1, -(ny * 2 - 1));
+      ray.setFromCamera(ndc, camera);
+      if (ray.ray.intersectPlane(plane, hit)) target.copy(hit);
+    }
+    tick(dt);
+  };
+} else {
+  renderer.setAnimationLoop(() => tick(Math.min(clock.getDelta(), 1 / 30)));
+}
+
+</script>
+</body>
+</html>
