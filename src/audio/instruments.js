@@ -159,7 +159,8 @@ export function createInstruments(g, params) {
   }
 
   function clap(t, v) {
-    for (let k = 0; k < 3; k++) noiseHit(t + k * 0.011, 'bandpass', 1500, 1.0, 0.12 * v * params.drums, 0.03, g.drumBus);
+    for (let k = 0; k < 3; k++)
+      noiseHit(t + k * 0.011, 'bandpass', 1500, 1.0, 0.12 * v * params.drums, 0.03, g.drumBus);
     noiseHit(t + 0.03, 'bandpass', 1300, 0.9, 0.12 * v * params.drums, 0.22, g.bus); // tail into the reverb
   }
 

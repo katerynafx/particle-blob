@@ -64,7 +64,12 @@ export function createSequencer(g, inst, params) {
               : Math.floor(Math.random() * pool.length),
           ),
         );
-        inst.keys(mtof(pool[lastIdx]), t + (Math.random() - 0.5) * 0.02, 0.1 * params.melody * (0.5 + Math.random() * 0.5), d);
+        inst.keys(
+          mtof(pool[lastIdx]),
+          t + (Math.random() - 0.5) * 0.02,
+          0.1 * params.melody * (0.5 + Math.random() * 0.5),
+          d,
+        );
       }
       step++;
       nextT += stepDur;
