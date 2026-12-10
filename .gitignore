@@ -3,7 +3,7 @@ node_modules/
 dist/
 
 # local-only files (renders, audio, backups)
-audio/
+/audio/
 reel*.mp4
 index-v1.html
 index-lofi-backup.html
