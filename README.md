@@ -119,12 +119,12 @@ To add or change a setting, edit `config/defaults.json` (value) and `config/cont
 |  | specular | 3 |
 | **Reflections** | metal (chrome amount) | 0 |
 |  | reflection (reflection strength) | 0.56 |
-|  | fresnel (fresnel power) | 0.86 |
-|  | stripes (stripe count) | 2.18 |
-|  | stripeSkew (stripe tilt) | 0.4 |
+|  | fresnel (fresnel power) | 1.05 |
+|  | stripes (stripe count) | 0.3 |
+|  | stripeSkew (stripe tilt) | -0.43 |
 |  | stripeSoft (stripe softness) | 0.45 |
 |  | stripeSpeed (stripe drift) | -0.38 |
-|  | envDark (dark band) | `#11ff00` |
+|  | envDark (dark band) | `#00e1ff` |
 |  | envLight (light band) | `#ffffff` |
 | **Scene** | background | `#f1f1f1` |
 |  | backdrop (test backdrop) | on |

@@ -28,12 +28,12 @@
 
   "metal": 0,
   "reflection": 0.56,
-  "fresnel": 0.86,
-  "stripes": 2.18,
-  "stripeSkew": 0.4,
+  "fresnel": 1.05,
+  "stripes": 0.3,
+  "stripeSkew": -0.43,
   "stripeSoft": 0.45,
   "stripeSpeed": -0.38,
-  "envDark": "#11ff00",
+  "envDark": "#00e1ff",
   "envLight": "#ffffff",
 
   "background": "#f1f1f1",
